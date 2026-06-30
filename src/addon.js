@@ -12,8 +12,8 @@ const { log, error } = require('./logger');
 const cache = new TTLCache(CACHE_TTL_MS);
 
 const manifest = {
-  id: 'org.arena.tamil.nuvio.hybrid.v2',
-  version: '1.1.0',
+  id: 'org.arena.tamil.nuvio.hybrid.v3',
+  version: '1.1.1',
   name: 'Tamil Hybrid Catalog',
   description: 'Educational Stremio addon with Tamil-focused catalogs and hybrid stream resolution inspired by nuvio-providers.',
   logo: 'https://web-production-aba05.up.railway.app/assets/logo.png',
@@ -26,12 +26,12 @@ const manifest = {
     configurationRequired: false
   },
   catalogs: [
-    { type: 'movie', id: 'tamil_trending', name: 'Tamil Trending', extra: [{ name: 'skip', isRequired: false }, { name: 'search', isRequired: false }] },
-    { type: 'movie', id: 'tamil_movies', name: 'Tamil Movies', extra: [{ name: 'skip', isRequired: false }, { name: 'search', isRequired: false }] },
-    { type: 'series', id: 'tamil_series', name: 'Tamil Series', extra: [{ name: 'skip', isRequired: false }, { name: 'search', isRequired: false }] },
-    { type: 'movie', id: 'tamil_action', name: 'Tamil Action', extra: [{ name: 'skip', isRequired: false }] },
-    { type: 'movie', id: 'tamil_drama', name: 'Tamil Drama', extra: [{ name: 'skip', isRequired: false }] },
-    { type: 'movie', id: 'tamil_family', name: 'Tamil Family', extra: [{ name: 'skip', isRequired: false }] }
+    { type: 'movie', id: 'tamil_trending', name: 'Tamil Trending', extraSupported: ['skip', 'search'] },
+    { type: 'movie', id: 'tamil_movies', name: 'Tamil Movies', extraSupported: ['skip', 'search'] },
+    { type: 'series', id: 'tamil_series', name: 'Tamil Series', extraSupported: ['skip', 'search'] },
+    { type: 'movie', id: 'tamil_action', name: 'Tamil Action', extraSupported: ['skip'] },
+    { type: 'movie', id: 'tamil_drama', name: 'Tamil Drama', extraSupported: ['skip'] },
+    { type: 'movie', id: 'tamil_family', name: 'Tamil Family', extraSupported: ['skip'] }
   ],
   idPrefixes: ['movie:', 'series:']
 };
