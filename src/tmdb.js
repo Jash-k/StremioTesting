@@ -43,16 +43,33 @@ function toMetaPreview(item, type) {
 async function discover(type, options = {}, skip = 0) {
   const page = Math.floor(skip / CATALOG_PAGE_SIZE) + 1;
   const mediaType = mapType(type);
-  const data = await tmdbGet(`/discover/${mediaType}`, {
+  const params = {
     page,
     include_adult: false,
     sort_by: options.sortBy || 'popularity.desc',
     with_original_language: options.with_original_language,
     with_genres: options.with_genres,
     watch_region: 'IN'
-  });
+  };
 
-  return safeArray(data.results).map((item) => toMetaPreview(item, type));
+  let items = [];
+  const data = await tmdbGet(`/discover/${mediaType}`, params);
+  items.push(...safeArray(data.results));
+
+  if (options.includeAllTamil && items.length < CATALOG_PAGE_SIZE) {
+    const second = await tmdbGet(`/discover/${mediaType}`, { ...params, page: page + 1 }).catch(() => ({ results: [] }));
+    items.push(...safeArray(second.results));
+  }
+
+  const unique = [];
+  const seen = new Set();
+  for (const item of items) {
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    unique.push(item);
+  }
+
+  return unique.map((item) => toMetaPreview(item, type));
 }
 
 async function searchMulti(query, type = null) {
