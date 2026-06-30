@@ -12,12 +12,19 @@ const { log, error } = require('./logger');
 const cache = new TTLCache(CACHE_TTL_MS);
 
 const manifest = {
-  id: 'org.arena.tamil.nuvio.hybrid',
-  version: '1.0.0',
+  id: 'org.arena.tamil.nuvio.hybrid.v2',
+  version: '1.1.0',
   name: 'Tamil Hybrid Catalog',
   description: 'Educational Stremio addon with Tamil-focused catalogs and hybrid stream resolution inspired by nuvio-providers.',
+  logo: 'https://web-production-aba05.up.railway.app/assets/logo.png',
+  background: 'https://web-production-aba05.up.railway.app/assets/background.png',
+  contactEmail: 'noreply@example.com',
   resources: ['catalog', 'meta', 'stream'],
   types: ['movie', 'series'],
+  behaviorHints: {
+    configurable: false,
+    configurationRequired: false
+  },
   catalogs: [
     { type: 'movie', id: 'tamil_trending', name: 'Tamil Trending', extra: [{ name: 'skip', isRequired: false }, { name: 'search', isRequired: false }] },
     { type: 'movie', id: 'tamil_movies', name: 'Tamil Movies', extra: [{ name: 'skip', isRequired: false }, { name: 'search', isRequired: false }] },
