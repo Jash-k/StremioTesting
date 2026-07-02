@@ -43,44 +43,35 @@ function parseEntry(extinfLine, urlLine) {
         episode: null
     };
 
-    // Extract tvg-id
     const tvgIdMatch = extinfLine.match(/tvg-id="([^"]*)"/);
     if (tvgIdMatch) entry.tvgId = tvgIdMatch[1];
 
-    // Extract tvg-name
     const tvgNameMatch = extinfLine.match(/tvg-name="([^"]*)"/);
     if (tvgNameMatch) entry.tvgName = tvgNameMatch[1];
 
-    // Extract tvg-logo
     const tvgLogoMatch = extinfLine.match(/tvg-logo="([^"]*)"/);
     if (tvgLogoMatch) entry.tvgLogo = tvgLogoMatch[1];
 
-    // Extract group-title
     const groupTitleMatch = extinfLine.match(/group-title="([^"]*)"/);
     if (groupTitleMatch) entry.groupTitle = groupTitleMatch[1];
 
-    // Extract display name (after the last comma)
     const commaIndex = extinfLine.lastIndexOf(',');
     if (commaIndex !== -1) {
         entry.displayName = extinfLine.substring(commaIndex + 1).trim();
     }
 
-    // Extract quality (720p, 1080p, 4K, etc.)
     const qualityMatch = entry.tvgName.match(/\((\d{3,4}p|4K)\)/i);
     if (qualityMatch) entry.quality = qualityMatch[1];
 
-    // Extract year
     const yearMatch = entry.tvgName.match(/\((\d{4})\)/);
     if (yearMatch) entry.year = parseInt(yearMatch[1]);
 
-    // Extract season and episode: S01E01 or S01 E01
     const seMatch = entry.tvgName.match(/S(\d{1,3})\s*E(\d{1,3})/i);
     if (seMatch) {
         entry.season = parseInt(seMatch[1]);
         entry.episode = parseInt(seMatch[2]);
     }
 
-    // Clean title: remove year, quality, season/episode
     let cleanTitle = entry.tvgName;
     cleanTitle = cleanTitle.replace(/\(\d{4}\)/g, '');
     cleanTitle = cleanTitle.replace(/\(\d{3,4}p\)/gi, '');
