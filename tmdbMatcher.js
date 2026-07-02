@@ -6,7 +6,7 @@ class TMDBMatcher {
         this.baseUrl = 'https://api.themoviedb.org/3';
         this.imageBase = 'https://image.tmdb.org/t/p';
         this.cache = new Map();
-        this.rateLimitDelay = 250; // ms between requests
+        this.rateLimitDelay = 250;
         this.lastRequest = 0;
     }
 
@@ -17,15 +17,6 @@ class TMDBMatcher {
             await new Promise(r => setTimeout(r, this.rateLimitDelay - elapsed));
         }
         this.lastRequest = Date.now();
-    }
-
-    /**
-     * Try to extract TMDB ID from the logo URL
-     * e.g., https://image.tmdb.org/t/p/w600_and_h900_bestv2/xxx.jpg
-     */
-    extractTMDBIdFromLogo(logoUrl) {
-        // Logo URLs don't directly contain TMDB IDs, but we can use them for poster matching
-        return null;
     }
 
     /**
@@ -47,7 +38,6 @@ class TMDBMatcher {
             const data = await response.json();
 
             if (data.results && data.results.length > 0) {
-                // Try exact year match first
                 let match = data.results[0];
                 if (year) {
                     const yearMatch = data.results.find(r => {
@@ -69,7 +59,6 @@ class TMDBMatcher {
                     type: 'movie'
                 };
 
-                // Get IMDB ID
                 const imdbId = await this.getIMDBId(match.id, 'movie');
                 result.imdbId = imdbId;
 
@@ -164,7 +153,7 @@ class TMDBMatcher {
     }
 
     /**
-     * Get TV series details including seasons/episodes
+     * Get TV series full details
      */
     async getSeriesDetails(tmdbId) {
         const cacheKey = `tvdetails:${tmdbId}`;

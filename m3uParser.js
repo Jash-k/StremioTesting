@@ -1,10 +1,29 @@
 const fetch = require('node-fetch');
 
-const M3U_SOURCES = {
-    movies: 'https://raw.githubusercontent.com/mypangu/mv/refs/heads/main/movies.m3u',
-    series: 'https://raw.githubusercontent.com/mypangu/mv/refs/heads/main/series.m3u',
-    dubbed: 'https://raw.githubusercontent.com/mypangu/mv/refs/heads/main/dubbed.m3u'
-};
+/**
+ * Get M3U sources from environment variables
+ */
+function getM3USources() {
+    const sources = {};
+
+    if (process.env.M3U_MOVIES_URL) {
+        sources.movies = process.env.M3U_MOVIES_URL;
+    }
+    if (process.env.M3U_SERIES_URL) {
+        sources.series = process.env.M3U_SERIES_URL;
+    }
+    if (process.env.M3U_DUBBED_URL) {
+        sources.dubbed = process.env.M3U_DUBBED_URL;
+    }
+
+    if (Object.keys(sources).length === 0) {
+        console.error('ERROR: No M3U source URLs configured in .env');
+        console.error('Set at least one of: M3U_MOVIES_URL, M3U_SERIES_URL, M3U_DUBBED_URL');
+        process.exit(1);
+    }
+
+    return sources;
+}
 
 /**
  * Parse a single EXTINF line and its URL
@@ -54,14 +73,14 @@ function parseEntry(extinfLine, urlLine) {
     const yearMatch = entry.tvgName.match(/\((\d{4})\)/);
     if (yearMatch) entry.year = parseInt(yearMatch[1]);
 
-    // Extract season and episode for series: S01E01 or S01 E01 patterns
+    // Extract season and episode: S01E01 or S01 E01
     const seMatch = entry.tvgName.match(/S(\d{1,3})\s*E(\d{1,3})/i);
     if (seMatch) {
         entry.season = parseInt(seMatch[1]);
         entry.episode = parseInt(seMatch[2]);
     }
 
-    // Clean title: remove year, quality, season/episode info
+    // Clean title: remove year, quality, season/episode
     let cleanTitle = entry.tvgName;
     cleanTitle = cleanTitle.replace(/\(\d{4}\)/g, '');
     cleanTitle = cleanTitle.replace(/\(\d{3,4}p\)/gi, '');
@@ -83,7 +102,6 @@ function parseM3U(content) {
     for (let i = 0; i < lines.length; i++) {
         if (lines[i].startsWith('#EXTINF:')) {
             const extinfLine = lines[i];
-            // Find the next non-comment line as URL
             let urlLine = '';
             for (let j = i + 1; j < lines.length; j++) {
                 if (!lines[j].startsWith('#')) {
@@ -102,9 +120,11 @@ function parseM3U(content) {
 }
 
 /**
- * Fetch and parse all M3U sources
+ * Fetch and parse all M3U sources from ENV
  */
 async function fetchAllSources() {
+    const M3U_SOURCES = getM3USources();
+
     const result = {
         movies: [],
         series: [],
@@ -113,27 +133,28 @@ async function fetchAllSources() {
 
     for (const [catalog, url] of Object.entries(M3U_SOURCES)) {
         try {
-            console.log(`Fetching ${catalog} from ${url}...`);
+            console.log(`📥 Fetching ${catalog} from:`);
+            console.log(`   ${url}`);
             const response = await fetch(url, {
                 headers: { 'User-Agent': 'StremioAddon/1.0' },
                 timeout: 30000
             });
 
             if (!response.ok) {
-                console.error(`Failed to fetch ${catalog}: ${response.status}`);
+                console.error(`❌ Failed to fetch ${catalog}: HTTP ${response.status}`);
                 continue;
             }
 
             const content = await response.text();
             const entries = parseM3U(content);
             result[catalog] = entries;
-            console.log(`Parsed ${entries.length} entries from ${catalog}`);
+            console.log(`✅ Parsed ${entries.length} entries from ${catalog}`);
         } catch (err) {
-            console.error(`Error fetching ${catalog}:`, err.message);
+            console.error(`❌ Error fetching ${catalog}:`, err.message);
         }
     }
 
     return result;
 }
 
-module.exports = { fetchAllSources, parseM3U, M3U_SOURCES };
+module.exports = { fetchAllSources, parseM3U, getM3USources };
