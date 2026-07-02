@@ -4,32 +4,51 @@ const { fetchAllSources, getM3USources } = require('./m3uParser');
 const TMDBMatcher = require('./tmdbMatcher');
 
 // ═══════════════════════════════════════════════════════
-// ENV VALIDATION
+// ENV VALIDATION & KEY PARSING
 // ═══════════════════════════════════════════════════════
 
 const PORT = parseInt(process.env.PORT) || 7000;
 
-// Parse TMDB API keys (comma-separated)
+/**
+ * Parse TMDB API keys from environment
+ */
 function parseTMDBKeys() {
+    // Support both TMDB_API_KEYS (plural) and TMDB_API_KEY (singular)
     const keysEnv = process.env.TMDB_API_KEYS || process.env.TMDB_API_KEY || '';
-    const keys = keysEnv
-        .split(',')
-        .map(k => k.trim())
-        .filter(k => k.length > 0);
+    
+    console.log('\n🔍 Parsing TMDB API keys...');
+    console.log(`   Raw env value length: ${keysEnv.length} chars`);
+    
+    // Split by comma
+    const rawKeys = keysEnv.split(',');
+    console.log(`   Found ${rawKeys.length} segments after splitting by comma`);
+    
+    // Clean and filter
+    const keys = [];
+    for (let i = 0; i < rawKeys.length; i++) {
+        const key = rawKeys[i].trim();
+        if (key.length > 0) {
+            keys.push(key);
+            const masked = key.length > 8 
+                ? key.substring(0, 4) + '****' + key.substring(key.key - 4)
+                : '****';
+            console.log(`   [${i + 1}] Key found: ${key.length} chars`);
+        }
+    }
 
     if (keys.length === 0) {
-        console.error('╔═══════════════════════════════════════════════╗');
+        console.error('\n╔═══════════════════════════════════════════════╗');
         console.error('║  ERROR: No TMDB API keys configured!         ║');
         console.error('║                                               ║');
-        console.error('║  Set in .env:                                 ║');
-        console.error('║  TMDB_API_KEYS=key1,key2,key3                 ║');
+        console.error('║  Set in .env file:                            ║');
+        console.error('║  TMDB_API_KEYS=key1,key2,key3                  ║');
         console.error('║                                               ║');
         console.error('║  Get free keys: themoviedb.org/settings/api   ║');
-        console.error('╚═══════════════════════════════════════════════╝');
+        console.error('╚═══════════════════════════════════════════════╝\n');
         process.exit(1);
     }
 
-    console.log(`\n🔑 Found ${keys.length} TMDB API key(s)`);
+    console.log(`   ✅ ${keys.length} valid API key(s) parsed\n`);
     return keys;
 }
 
@@ -38,11 +57,13 @@ const tmdb = new TMDBMatcher(tmdbKeys);
 
 // Validate M3U URLs
 const configuredSources = getM3USources();
-console.log('\n📋 Configured M3U Sources:');
+console.log('📋 Configured M3U Sources:');
 for (const [name, url] of Object.entries(configuredSources)) {
     console.log(`   ${name}: ${url}`);
 }
 console.log('');
+
+// ... rest of index.js remains the same ...
 
 // ═══════════════════════════════════════════════════════
 // DATA STORE

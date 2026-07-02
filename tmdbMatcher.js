@@ -2,29 +2,47 @@ const fetch = require('node-fetch');
 
 class TMDBKeyManager {
     constructor(apiKeys) {
-        if (!apiKeys || apiKeys.length === 0) {
+        // Ensure we have an array of trimmed, non-empty keys
+        if (!apiKeys || !Array.isArray(apiKeys) || apiKeys.length === 0) {
             throw new Error('At least one TMDB API key is required');
         }
 
-        this.keys = apiKeys.map((key, index) => ({
-            key: key.trim(),
-            index: index,
-            requestCount: 0,
-            errorCount: 0,
-            rateLimitedUntil: 0,
-            isDisabled: false,
-            lastUsed: 0
-        }));
+        this.keys = [];
+        
+        for (let i = 0; i < apiKeys.length; i++) {
+            const key = apiKeys[i].trim();
+            if (key.length > 0) {
+                this.keys.push({
+                    key: key,
+                    index: this.keys.length,
+                    requestCount: 0,
+                    successCount: 0,
+                    errorCount: 0,
+                    rateLimitedUntil: 0,
+                    isDisabled: false,
+                    lastUsed: 0,
+                    lastError: null
+                });
+            }
+        }
+
+        if (this.keys.length === 0) {
+            throw new Error('No valid TMDB API keys found after parsing');
+        }
 
         this.currentIndex = 0;
         this.totalRequests = 0;
         this.totalErrors = 0;
+        this.totalSuccess = 0;
 
-        console.log(`🔑 TMDB Key Manager initialized with ${this.keys.length} key(s)`);
+        console.log(`\n🔑 TMDB Key Manager initialized with ${this.keys.length} key(s):`);
         this.keys.forEach((k, i) => {
-            const masked = k.key.substring(0, 4) + '...' + k.key.substring(k.key.length - 4);
-            console.log(`   Key ${i + 1}: ${masked}`);
+            const masked = k.key.length > 8 
+                ? k.key.substring(0, 4) + '****' + k.key.substring(k.key.length - 4)
+                : '****';
+            console.log(`   [${i + 1}] ${masked} (${k.key.length} chars)`);
         });
+        console.log('');
     }
 
     /**
@@ -45,7 +63,7 @@ class TMDBKeyManager {
                 continue;
             }
 
-            // Skip rate-limited keys (but check if cooldown expired)
+            // Skip rate-limited keys (check if cooldown expired)
             if (keyInfo.rateLimitedUntil > now) {
                 attempts++;
                 continue;
@@ -54,8 +72,7 @@ class TMDBKeyManager {
             // Reset rate limit flag if cooldown expired
             if (keyInfo.rateLimitedUntil > 0 && keyInfo.rateLimitedUntil <= now) {
                 keyInfo.rateLimitedUntil = 0;
-                keyInfo.errorCount = 0;
-                console.log(`🔓 Key ${keyInfo.index + 1} cooldown expired, re-enabled`);
+                console.log(`🔓 Key [${keyInfo.index + 1}] cooldown expired, re-enabled`);
             }
 
             keyInfo.lastUsed = now;
@@ -65,19 +82,22 @@ class TMDBKeyManager {
         }
 
         // All keys exhausted — try to find least-rate-limited key
-        const leastLimited = this.keys
-            .filter(k => !k.isDisabled)
-            .sort((a, b) => a.rateLimitedUntil - b.rateLimitedUntil)[0];
-
-        if (leastLimited) {
-            const waitTime = Math.max(0, leastLimited.rateLimitedUntil - now);
-            console.warn(`⚠️ All keys rate-limited. Using Key ${leastLimited.index + 1} (wait ${waitTime}ms)`);
-            leastLimited.requestCount++;
-            this.totalRequests++;
-            return leastLimited;
+        const availableKeys = this.keys.filter(k => !k.isDisabled);
+        
+        if (availableKeys.length === 0) {
+            throw new Error('All TMDB API keys are disabled. Cannot proceed.');
         }
 
-        throw new Error('All TMDB API keys are disabled. Cannot proceed.');
+        const leastLimited = availableKeys.sort((a, b) => a.rateLimitedUntil - b.rateLimitedUntil)[0];
+        const waitTime = Math.max(0, leastLimited.rateLimitedUntil - now);
+        
+        if (waitTime > 0) {
+            console.warn(`⏳ All keys rate-limited. Waiting ${waitTime}ms for Key [${leastLimited.index + 1}]`);
+        }
+        
+        leastLimited.requestCount++;
+        this.totalRequests++;
+        return leastLimited;
     }
 
     /**
@@ -87,8 +107,9 @@ class TMDBKeyManager {
         const cooldown = (retryAfterSeconds || 10) * 1000;
         keyInfo.rateLimitedUntil = Date.now() + cooldown;
         keyInfo.errorCount++;
+        keyInfo.lastError = 'Rate limited (429)';
         this.totalErrors++;
-        console.warn(`🚫 Key ${keyInfo.index + 1} rate-limited for ${cooldown / 1000}s (errors: ${keyInfo.errorCount})`);
+        console.warn(`🚫 Key [${keyInfo.index + 1}] rate-limited for ${cooldown / 1000}s`);
     }
 
     /**
@@ -97,22 +118,28 @@ class TMDBKeyManager {
     reportPermanentError(keyInfo, reason) {
         keyInfo.isDisabled = true;
         keyInfo.errorCount++;
+        keyInfo.lastError = reason;
         this.totalErrors++;
-        console.error(`❌ Key ${keyInfo.index + 1} permanently disabled: ${reason}`);
+        console.error(`❌ Key [${keyInfo.index + 1}] DISABLED: ${reason}`);
 
         const activeKeys = this.keys.filter(k => !k.isDisabled).length;
-        console.warn(`   ${activeKeys}/${this.keys.length} keys remaining`);
+        console.warn(`   ⚠️ ${activeKeys}/${this.keys.length} keys remaining active`);
 
         if (activeKeys === 0) {
-            console.error('🔴 ALL TMDB API KEYS ARE DISABLED!');
+            console.error('\n🔴 CRITICAL: ALL TMDB API KEYS ARE DISABLED!\n');
         }
     }
 
     /**
-     * Report success for a key (reset error counters)
+     * Report success for a key
      */
     reportSuccess(keyInfo) {
-        if (keyInfo.errorCount > 0) {
+        keyInfo.successCount++;
+        keyInfo.lastError = null;
+        this.totalSuccess++;
+        
+        // Reset error count on success
+        if (keyInfo.errorCount > 0 && keyInfo.successCount > 5) {
             keyInfo.errorCount = 0;
         }
     }
@@ -121,21 +148,41 @@ class TMDBKeyManager {
      * Get stats for all keys
      */
     getStats() {
+        const now = Date.now();
         return {
             totalKeys: this.keys.length,
-            activeKeys: this.keys.filter(k => !k.isDisabled && k.rateLimitedUntil <= Date.now()).length,
-            rateLimitedKeys: this.keys.filter(k => !k.isDisabled && k.rateLimitedUntil > Date.now()).length,
+            activeKeys: this.keys.filter(k => !k.isDisabled && k.rateLimitedUntil <= now).length,
+            rateLimitedKeys: this.keys.filter(k => !k.isDisabled && k.rateLimitedUntil > now).length,
             disabledKeys: this.keys.filter(k => k.isDisabled).length,
             totalRequests: this.totalRequests,
+            totalSuccess: this.totalSuccess,
             totalErrors: this.totalErrors,
             keys: this.keys.map(k => ({
                 index: k.index + 1,
                 requests: k.requestCount,
+                success: k.successCount,
                 errors: k.errorCount,
                 active: !k.isDisabled,
-                rateLimited: k.rateLimitedUntil > Date.now()
+                rateLimited: k.rateLimitedUntil > now,
+                lastError: k.lastError
             }))
         };
+    }
+
+    /**
+     * Print detailed stats
+     */
+    printStats() {
+        const stats = this.getStats();
+        console.log('\n📊 TMDB Key Status:');
+        console.log(`   Total: ${stats.totalKeys} | Active: ${stats.activeKeys} | Rate-limited: ${stats.rateLimitedKeys} | Disabled: ${stats.disabledKeys}`);
+        console.log(`   Requests: ${stats.totalRequests} | Success: ${stats.totalSuccess} | Errors: ${stats.totalErrors}`);
+        stats.keys.forEach(k => {
+            const status = k.active ? (k.rateLimited ? '🟡 RATELIMIT' : '🟢 ACTIVE') : '🔴 DISABLED';
+            const error = k.lastError ? ` | Last error: ${k.lastError}` : '';
+            console.log(`   [${k.index}] ${status} | Req: ${k.requests} | OK: ${k.success} | Err: ${k.errors}${error}`);
+        });
+        console.log('');
     }
 }
 
@@ -145,16 +192,16 @@ class TMDBMatcher {
         this.baseUrl = 'https://api.themoviedb.org/3';
         this.imageBase = 'https://image.tmdb.org/t/p';
         this.cache = new Map();
-        this.rateLimitDelay = 100; // ms between requests (lower now with multiple keys)
+        this.minDelay = 50;  // Minimum ms between requests
         this.lastRequest = 0;
-        this.maxRetries = 3;
+        this.maxRetries = 5; // Increased retries
     }
 
     async throttle() {
         const now = Date.now();
         const elapsed = now - this.lastRequest;
-        if (elapsed < this.rateLimitDelay) {
-            await new Promise(r => setTimeout(r, this.rateLimitDelay - elapsed));
+        if (elapsed < this.minDelay) {
+            await new Promise(r => setTimeout(r, this.minDelay - elapsed));
         }
         this.lastRequest = Date.now();
     }
@@ -164,73 +211,118 @@ class TMDBMatcher {
      */
     async tmdbFetch(path, retryCount = 0) {
         if (retryCount >= this.maxRetries) {
-            console.error(`❌ Max retries (${this.maxRetries}) exceeded for ${path}`);
+            console.error(`❌ Max retries (${this.maxRetries}) exceeded for: ${path}`);
             return null;
         }
 
         await this.throttle();
 
-        const keyInfo = this.keyManager.getNextKey();
+        let keyInfo;
+        try {
+            keyInfo = this.keyManager.getNextKey();
+        } catch (err) {
+            console.error(`❌ Cannot get API key: ${err.message}`);
+            return null;
+        }
+
         const separator = path.includes('?') ? '&' : '?';
         const url = `${this.baseUrl}${path}${separator}api_key=${keyInfo.key}`;
 
         try {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 15000);
+
             const response = await fetch(url, {
-                timeout: 10000,
-                headers: { 'Accept': 'application/json' }
+                signal: controller.signal,
+                headers: { 
+                    'Accept': 'application/json',
+                    'User-Agent': 'StremioAddon/1.0'
+                }
             });
 
-            // Rate limited
+            clearTimeout(timeout);
+
+            // Rate limited (429)
             if (response.status === 429) {
                 const retryAfter = parseInt(response.headers.get('retry-after')) || 10;
                 this.keyManager.reportRateLimit(keyInfo, retryAfter);
-
-                // Wait briefly then retry with next key
-                await new Promise(r => setTimeout(r, 500));
+                
+                // Small delay then retry with next key
+                await new Promise(r => setTimeout(r, 200));
                 return this.tmdbFetch(path, retryCount + 1);
             }
 
-            // Invalid API key
+            // Invalid API key (401)
             if (response.status === 401) {
-                this.keyManager.reportPermanentError(keyInfo, 'Invalid API key (401)');
+                const body = await response.text();
+                this.keyManager.reportPermanentError(keyInfo, `Invalid API key (401): ${body.substring(0, 100)}`);
                 return this.tmdbFetch(path, retryCount + 1);
             }
 
-            // Other server errors
+            // Forbidden (403) - might be invalid key or blocked
+            if (response.status === 403) {
+                const body = await response.text();
+                this.keyManager.reportPermanentError(keyInfo, `Forbidden (403): ${body.substring(0, 100)}`);
+                return this.tmdbFetch(path, retryCount + 1);
+            }
+
+            // Server errors (5xx)
             if (response.status >= 500) {
-                console.warn(`⚠️ TMDB server error ${response.status} for ${path}`);
+                console.warn(`⚠️ TMDB server error ${response.status}, retrying...`);
                 await new Promise(r => setTimeout(r, 2000));
                 return this.tmdbFetch(path, retryCount + 1);
             }
 
-            // Not found — valid response, no retry needed
+            // Not found (404) - valid response, don't retry
             if (response.status === 404) {
                 this.keyManager.reportSuccess(keyInfo);
                 return null;
             }
 
+            // Other client errors
             if (!response.ok) {
-                console.warn(`⚠️ TMDB response ${response.status} for ${path}`);
+                const body = await response.text();
+                console.warn(`⚠️ TMDB error ${response.status}: ${body.substring(0, 100)}`);
+                keyInfo.errorCount++;
                 return null;
             }
 
+            // Success!
             const data = await response.json();
             this.keyManager.reportSuccess(keyInfo);
             return data;
 
         } catch (err) {
-            if (err.type === 'request-timeout' || err.code === 'ETIMEDOUT') {
-                console.warn(`⏱️ Request timeout for ${path}, retrying...`);
+            // Timeout
+            if (err.name === 'AbortError') {
+                console.warn(`⏱️ Request timeout for ${path}, retrying... (${retryCount + 1}/${this.maxRetries})`);
                 return this.tmdbFetch(path, retryCount + 1);
             }
 
-            if (err.code === 'ECONNRESET' || err.code === 'ECONNREFUSED') {
-                console.warn(`🔌 Connection error for ${path}, retrying...`);
+            // Connection errors
+            if (err.code === 'ECONNRESET' || err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT' || err.code === 'ENOTFOUND') {
+                console.warn(`🔌 Connection error (${err.code}) for ${path}, retrying...`);
                 await new Promise(r => setTimeout(r, 2000));
                 return this.tmdbFetch(path, retryCount + 1);
             }
 
-            console.error(`❌ Fetch error for ${path}:`, err.message);
+            // Premature close - common with rate limiting
+            if (err.message && err.message.includes('Premature close')) {
+                console.warn(`⚠️ Premature close for ${path}, rotating key and retrying...`);
+                this.keyManager.reportRateLimit(keyInfo, 5); // Short cooldown
+                await new Promise(r => setTimeout(r, 500));
+                return this.tmdbFetch(path, retryCount + 1);
+            }
+
+            console.error(`❌ Fetch error for ${path}: ${err.message}`);
+            keyInfo.errorCount++;
+            
+            // Retry on unknown errors too
+            if (retryCount < this.maxRetries - 1) {
+                await new Promise(r => setTimeout(r, 1000));
+                return this.tmdbFetch(path, retryCount + 1);
+            }
+            
             return null;
         }
     }
@@ -239,17 +331,19 @@ class TMDBMatcher {
      * Search TMDB for a movie
      */
     async searchMovie(title, year) {
-        const cacheKey = `movie:${title}:${year || ''}`;
+        const cacheKey = `movie:${title.toLowerCase()}:${year || ''}`;
         if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
 
         try {
-            let path = `/search/movie?query=${encodeURIComponent(title)}`;
+            let path = `/search/movie?query=${encodeURIComponent(title)}&include_adult=false`;
             if (year) path += `&year=${year}`;
 
             const data = await this.tmdbFetch(path);
 
             if (data && data.results && data.results.length > 0) {
                 let match = data.results[0];
+                
+                // Try exact year match
                 if (year) {
                     const yearMatch = data.results.find(r => {
                         const releaseYear = r.release_date ? parseInt(r.release_date.split('-')[0]) : null;
@@ -270,6 +364,7 @@ class TMDBMatcher {
                     type: 'movie'
                 };
 
+                // Get IMDB ID
                 const imdbId = await this.getIMDBId(match.id, 'movie');
                 result.imdbId = imdbId;
 
@@ -277,7 +372,7 @@ class TMDBMatcher {
                 return result;
             }
         } catch (err) {
-            console.error(`TMDB movie search error for "${title}":`, err.message);
+            console.error(`Error searching movie "${title}":`, err.message);
         }
 
         this.cache.set(cacheKey, null);
@@ -288,17 +383,18 @@ class TMDBMatcher {
      * Search TMDB for a TV series
      */
     async searchSeries(title, year) {
-        const cacheKey = `series:${title}:${year || ''}`;
+        const cacheKey = `series:${title.toLowerCase()}:${year || ''}`;
         if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
 
         try {
-            let path = `/search/tv?query=${encodeURIComponent(title)}`;
+            let path = `/search/tv?query=${encodeURIComponent(title)}&include_adult=false`;
             if (year) path += `&first_air_date_year=${year}`;
 
             const data = await this.tmdbFetch(path);
 
             if (data && data.results && data.results.length > 0) {
                 let match = data.results[0];
+                
                 if (year) {
                     const yearMatch = data.results.find(r => {
                         const airYear = r.first_air_date ? parseInt(r.first_air_date.split('-')[0]) : null;
@@ -326,7 +422,7 @@ class TMDBMatcher {
                 return result;
             }
         } catch (err) {
-            console.error(`TMDB series search error for "${title}":`, err.message);
+            console.error(`Error searching series "${title}":`, err.message);
         }
 
         this.cache.set(cacheKey, null);
@@ -351,31 +447,10 @@ class TMDBMatcher {
                 return imdbId;
             }
         } catch (err) {
-            console.error(`Error getting IMDB ID for TMDB ${tmdbId}:`, err.message);
+            console.error(`Error getting IMDB ID for ${type}/${tmdbId}:`, err.message);
         }
 
-        return null;
-    }
-
-    /**
-     * Get TV series full details
-     */
-    async getSeriesDetails(tmdbId) {
-        const cacheKey = `tvdetails:${tmdbId}`;
-        if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
-
-        try {
-            const path = `/tv/${tmdbId}`;
-            const data = await this.tmdbFetch(path);
-
-            if (data) {
-                this.cache.set(cacheKey, data);
-                return data;
-            }
-        } catch (err) {
-            console.error(`Error getting series details for ${tmdbId}:`, err.message);
-        }
-
+        this.cache.set(cacheKey, null);
         return null;
     }
 
@@ -384,6 +459,13 @@ class TMDBMatcher {
      */
     getKeyStats() {
         return this.keyManager.getStats();
+    }
+
+    /**
+     * Print key stats
+     */
+    printKeyStats() {
+        this.keyManager.printStats();
     }
 }
 
