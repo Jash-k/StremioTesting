@@ -9,42 +9,37 @@ const TMDBMatcher = require('./tmdbMatcher');
 
 const PORT = parseInt(process.env.PORT) || 7000;
 
-/**
- * Parse TMDB API keys from environment
- */
 function parseTMDBKeys() {
-    // Support both TMDB_API_KEYS (plural) and TMDB_API_KEY (singular)
     const keysEnv = process.env.TMDB_API_KEYS || process.env.TMDB_API_KEY || '';
-    
+
     console.log('\n🔍 Parsing TMDB API keys...');
     console.log(`   Raw env value length: ${keysEnv.length} chars`);
-    
-    // Split by comma
+
     const rawKeys = keysEnv.split(',');
     console.log(`   Found ${rawKeys.length} segments after splitting by comma`);
-    
-    // Clean and filter
+
     const keys = [];
     for (let i = 0; i < rawKeys.length; i++) {
         const key = rawKeys[i].trim();
         if (key.length > 0) {
             keys.push(key);
-            const masked = key.length > 8 
-                ? key.substring(0, 4) + '****' + key.substring(key.key - 4)
+            // BUG FIX: was `k.key.key - 4` (undefined) — should be `key.length - 4`
+            const masked = key.length > 8
+                ? key.substring(0, 4) + '****' + key.substring(key.length - 4)
                 : '****';
-            console.log(`   [${i + 1}] Key found: ${key.length} chars`);
+            console.log(`   [${i + 1}] Key found: ${key.length} chars → ${masked}`);
         }
     }
 
     if (keys.length === 0) {
         console.error('\n╔═══════════════════════════════════════════════╗');
-        console.error('║  ERROR: No TMDB API keys configured!         ║');
-        console.error('║                                               ║');
-        console.error('║  Set in .env file:                            ║');
+        console.error('║  ERROR: No TMDB API keys configured!          ║');
+        console.error('║                                                ║');
+        console.error('║  Set in .env file:                             ║');
         console.error('║  TMDB_API_KEYS=key1,key2,key3                  ║');
-        console.error('║                                               ║');
-        console.error('║  Get free keys: themoviedb.org/settings/api   ║');
-        console.error('╚═══════════════════════════════════════════════╝\n');
+        console.error('║                                                ║');
+        console.error('║  Get free keys: themoviedb.org/settings/api    ║');
+        console.error('╚════════════════════════════════════════════════╝\n');
         process.exit(1);
     }
 
@@ -55,15 +50,12 @@ function parseTMDBKeys() {
 const tmdbKeys = parseTMDBKeys();
 const tmdb = new TMDBMatcher(tmdbKeys);
 
-// Validate M3U URLs
 const configuredSources = getM3USources();
 console.log('📋 Configured M3U Sources:');
 for (const [name, url] of Object.entries(configuredSources)) {
     console.log(`   ${name}: ${url}`);
 }
 console.log('');
-
-// ... rest of index.js remains the same ...
 
 // ═══════════════════════════════════════════════════════
 // DATA STORE
@@ -164,7 +156,10 @@ async function processMovies(entries, catalogName) {
                 tmdbId: tmdbResult.tmdbId
             };
         } else {
-            stremioId = `m3u:${catalogName}:${Buffer.from(key).toString('base64').substring(0, 30)}`;
+            // BUG FIX: Base64 of long keys can exceed 30 chars and collide
+            // Use a more collision-resistant ID
+            const safeKey = Buffer.from(key).toString('base64url').substring(0, 40);
+            stremioId = `m3u:${catalogName}:${safeKey}`;
             item = {
                 id: stremioId,
                 type: 'movie',
@@ -177,6 +172,9 @@ async function processMovies(entries, catalogName) {
         if (!itemById.has(stremioId)) {
             items.push(item);
             itemById.set(stremioId, item);
+        } else {
+            // BUG FIX: If ID already exists (e.g. same IMDB ID from different catalog)
+            // still register streams under this ID
         }
 
         const labelPrefix = catalogName === 'dubbed' ? '🎙️ Dubbed' : '🎬 M3U';
@@ -189,6 +187,7 @@ async function processMovies(entries, catalogName) {
             }
         }));
 
+        // Always add streams even if item already existed
         const existingStreams = streamsByKey.get(stremioId) || [];
         streamsByKey.set(stremioId, [...existingStreams, ...streams]);
     }
@@ -264,7 +263,9 @@ async function processSeries(entries, catalogName) {
                 tmdbId: tmdbResult.tmdbId
             };
         } else {
-            stremioId = `m3u:${catalogName}:${Buffer.from(seriesKey).toString('base64').substring(0, 30)}`;
+            // BUG FIX: Same base64url fix as movies
+            const safeKey = Buffer.from(seriesKey).toString('base64url').substring(0, 40);
+            stremioId = `m3u:${catalogName}:${safeKey}`;
             item = {
                 id: stremioId,
                 type: 'series',
@@ -283,12 +284,20 @@ async function processSeries(entries, catalogName) {
         const labelPrefix = catalogName === 'dubbed' ? '🎙️ Dubbed' : '📺 M3U';
 
         for (const ep of episodes) {
-            const streamKey = ep.season !== null && ep.episode !== null
+            // BUG FIX: When season/episode is null, skip creating a keyed stream
+            // to avoid broken stream keys like "tt1234567:null:null"
+            const hasEpisodeInfo = ep.season !== null && ep.episode !== null;
+
+            const streamKey = hasEpisodeInfo
                 ? `${stremioId}:${ep.season}:${ep.episode}`
                 : stremioId;
 
-            const seasonLabel = ep.season !== null ? ` S${String(ep.season).padStart(2, '0')}` : '';
-            const episodeLabel = ep.episode !== null ? `E${String(ep.episode).padStart(2, '0')}` : '';
+            const seasonLabel = ep.season !== null
+                ? ` S${String(ep.season).padStart(2, '0')}`
+                : '';
+            const episodeLabel = ep.episode !== null
+                ? `E${String(ep.episode).padStart(2, '0')}`
+                : '';
 
             const streams = ep.streams.map(s => ({
                 title: `${labelPrefix}${seasonLabel}${episodeLabel} • ${s.quality}`,
@@ -313,23 +322,30 @@ function hasSeries(entries) {
 
 async function initializeData() {
     console.log('╔═══════════════════════════════════════════╗');
-    console.log('║   Initializing M3U Addon Data...         ║');
+    console.log('║   Initializing M3U Addon Data...          ║');
     console.log('╚═══════════════════════════════════════════╝\n');
 
+    // BUG FIX: Reset ALL state on refresh to avoid stale/duplicate data
     catalogData = { movies: [], series: [], dubbed: [] };
     itemById = new Map();
     streamsByKey = new Map();
 
     const sources = await fetchAllSources();
 
+    // BUG FIX: Guard against null/undefined sources
+    if (!sources) {
+        console.error('❌ fetchAllSources() returned null/undefined');
+        return;
+    }
+
     if (sources.movies && sources.movies.length > 0) {
-        console.log('\n📽️  Movies catalog:');
+        console.log(`\n📽️  Movies catalog: ${sources.movies.length} raw entries`);
         catalogData.movies = await processMovies(sources.movies, 'movies');
         console.log(`   ✅ ${catalogData.movies.length} movie titles loaded`);
     }
 
     if (sources.series && sources.series.length > 0) {
-        console.log('\n📺 Series catalog:');
+        console.log(`\n📺 Series catalog: ${sources.series.length} raw entries`);
         if (hasSeries(sources.series)) {
             catalogData.series = await processSeries(sources.series, 'series');
         } else {
@@ -339,14 +355,18 @@ async function initializeData() {
     }
 
     if (sources.dubbed && sources.dubbed.length > 0) {
-        console.log('\n🎙️  Dubbed catalog:');
+        console.log(`\n🎙️  Dubbed catalog: ${sources.dubbed.length} raw entries`);
         const dubbedHasSeries = hasSeries(sources.dubbed);
         if (dubbedHasSeries) {
             const movieEntries = sources.dubbed.filter(e => e.season === null && e.episode === null);
             const seriesEntries = sources.dubbed.filter(e => e.season !== null || e.episode !== null);
 
-            const movieItems = movieEntries.length > 0 ? await processMovies(movieEntries, 'dubbed') : [];
-            const seriesItems = seriesEntries.length > 0 ? await processSeries(seriesEntries, 'dubbed') : [];
+            const movieItems = movieEntries.length > 0
+                ? await processMovies(movieEntries, 'dubbed')
+                : [];
+            const seriesItems = seriesEntries.length > 0
+                ? await processSeries(seriesEntries, 'dubbed')
+                : [];
             catalogData.dubbed = [...movieItems, ...seriesItems];
         } else {
             catalogData.dubbed = await processMovies(sources.dubbed, 'dubbed');
@@ -372,11 +392,10 @@ async function initializeData() {
     console.log(`║  ⚠️  Total errors:     ${String(keyStats.totalErrors).padEnd(19)}║`);
     console.log('╚═══════════════════════════════════════════╝\n');
 
-    // Log per-key stats
     console.log('   Key breakdown:');
     keyStats.keys.forEach(k => {
-        const status = k.active ? (k.rateLimited ? '🟡' : '🟢') : '🔴';
-        console.log(`   ${status} Key ${k.index}: ${k.requests} requests, ${k.errors} errors`);
+        const status = !k.active ? '🔴' : k.rateLimited ? '🟡' : '🟢';
+        console.log(`   ${status} Key ${k.index}: ${k.requests} requests, ${k.success} success, ${k.errors} errors`);
     });
     console.log('');
 }
@@ -413,10 +432,23 @@ function buildCatalogs() {
     }
 
     if (configuredSources.dubbed) {
+        // BUG FIX: dubbed can contain both movies AND series
+        // Register both types so series in dubbed catalog work
         catalogs.push({
             type: 'movie',
             id: 'm3u-dubbed',
             name: '🎙️ M3U Dubbed',
+            extra: [
+                { name: 'search', isRequired: false },
+                { name: 'skip', isRequired: false }
+            ]
+        });
+        // Only add series catalog for dubbed if it actually has series
+        // (determined at runtime — we add it always and filter in handler)
+        catalogs.push({
+            type: 'series',
+            id: 'm3u-dubbed-series',
+            name: '🎙️ M3U Dubbed Series',
             extra: [
                 { name: 'search', isRequired: false },
                 { name: 'skip', isRequired: false }
@@ -430,7 +462,7 @@ function buildCatalogs() {
 function getTypes() {
     const types = new Set();
     if (configuredSources.movies || configuredSources.dubbed) types.add('movie');
-    if (configuredSources.series) types.add('series');
+    if (configuredSources.series || configuredSources.dubbed) types.add('series');
     return Array.from(types);
 }
 
@@ -475,7 +507,11 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
             items = catalogData.series.filter(i => i.type === 'series');
             break;
         case 'm3u-dubbed':
-            items = catalogData.dubbed;
+            // BUG FIX: Filter by type matching what was requested
+            items = catalogData.dubbed.filter(i => i.type === type);
+            break;
+        case 'm3u-dubbed-series':
+            items = catalogData.dubbed.filter(i => i.type === 'series');
             break;
         default:
             return { metas: [] };
@@ -483,7 +519,9 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
 
     if (extra.search) {
         const q = extra.search.toLowerCase();
-        items = items.filter(item => item.name.toLowerCase().includes(q));
+        items = items.filter(item =>
+            item.name && item.name.toLowerCase().includes(q)
+        );
     }
 
     const page = items.slice(skip, skip + limit);
@@ -525,36 +563,49 @@ builder.defineMetaHandler(async ({ type, id }) => {
 
     if (item.type === 'series') {
         const videos = [];
+        const seen = new Set(); // BUG FIX: prevent duplicate video entries
 
         for (const [key] of streamsByKey) {
-            if (!key.startsWith(item.id + ':')) continue;
+            // Match keys that belong to this series
+            if (key !== item.id && !key.startsWith(item.id + ':')) continue;
 
             const parts = key.split(':');
             let season, episode;
 
-            if (item.id.startsWith('tmdb:')) {
+            // Parse season/episode based on ID prefix format
+            if (item.id.startsWith('tt')) {
+                // tt1234567:1:2
+                season = parseInt(parts[1]);
+                episode = parseInt(parts[2]);
+            } else if (item.id.startsWith('tmdb:')) {
+                // tmdb:12345:1:2
                 season = parseInt(parts[2]);
                 episode = parseInt(parts[3]);
             } else if (item.id.startsWith('m3u:')) {
-                const lastTwo = parts.slice(-2);
-                season = parseInt(lastTwo[0]);
-                episode = parseInt(lastTwo[1]);
+                // m3u:catalog:base64:1:2 — take last two segments
+                season = parseInt(parts[parts.length - 2]);
+                episode = parseInt(parts[parts.length - 1]);
             } else {
                 season = parseInt(parts[1]);
                 episode = parseInt(parts[2]);
             }
 
             if (!isNaN(season) && !isNaN(episode)) {
-                videos.push({
-                    id: key,
-                    title: `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`,
-                    season: season,
-                    episode: episode,
-                    released: new Date().toISOString()
-                });
+                const videoKey = `${season}:${episode}`;
+                if (!seen.has(videoKey)) {
+                    seen.add(videoKey);
+                    videos.push({
+                        id: key,
+                        title: `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`,
+                        season,
+                        episode,
+                        released: new Date(2000, 0, season * 100 + episode).toISOString()
+                    });
+                }
             }
         }
 
+        // Fallback: if no episode keys found but base ID has streams
         if (videos.length === 0 && streamsByKey.has(item.id)) {
             const fallbackKey = `${item.id}:1:1`;
             videos.push({
@@ -564,10 +615,13 @@ builder.defineMetaHandler(async ({ type, id }) => {
                 episode: 1,
                 released: new Date().toISOString()
             });
+            // Move streams to episode key
             streamsByKey.set(fallbackKey, streamsByKey.get(item.id));
         }
 
-        videos.sort((a, b) => a.season !== b.season ? a.season - b.season : a.episode - b.episode);
+        videos.sort((a, b) =>
+            a.season !== b.season ? a.season - b.season : a.episode - b.episode
+        );
         meta.videos = videos;
     }
 
@@ -583,24 +637,28 @@ builder.defineStreamHandler(async ({ type, id }) => {
 
     let streams = [];
 
+    // Direct key lookup first
     if (streamsByKey.has(id)) {
         streams = streamsByKey.get(id);
     }
 
+    // Movie fallback: strip episode/season suffix if present
     if (streams.length === 0 && type === 'movie') {
         let baseId;
         if (id.startsWith('tt')) {
-            baseId = id.split(':')[0];
+            // BUG FIX: IMDB IDs don't have suffixes for movies, use as-is
+            baseId = id;
         } else if (id.startsWith('tmdb:')) {
             baseId = id.split(':').slice(0, 2).join(':');
         } else {
             baseId = id;
         }
-        if (streamsByKey.has(baseId)) {
+        if (baseId !== id && streamsByKey.has(baseId)) {
             streams = streamsByKey.get(baseId);
         }
     }
 
+    // Series fallback: collect all episode streams for this series
     if (streams.length === 0 && type === 'series') {
         for (const [key, val] of streamsByKey) {
             if (key === id || key.startsWith(id + ':')) {
@@ -609,7 +667,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
         }
     }
 
-    console.log(`   → ${streams.length} streams found`);
+    console.log(`   → ${streams.length} streams found for ${id}`);
 
     return {
         streams: streams.map(s => ({
@@ -629,7 +687,6 @@ async function startServer() {
         await initializeData();
 
         const addonInterface = builder.getInterface();
-
         serveHTTP(addonInterface, { port: PORT });
 
         console.log('🚀 Addon is running!\n');
@@ -637,24 +694,22 @@ async function startServer() {
         console.log(`   📦 Install:   stremio://localhost:${PORT}/manifest.json`);
         console.log('');
 
-        // Auto-refresh
         const REFRESH_HOURS = parseInt(process.env.REFRESH_INTERVAL_HOURS || '6');
         const REFRESH_MS = REFRESH_HOURS * 60 * 60 * 1000;
-
         console.log(`   🔄 Auto-refresh: every ${REFRESH_HOURS} hours\n`);
 
         setInterval(async () => {
             console.log('\n🔄 Auto-refreshing M3U data...');
             try {
                 await initializeData();
-                console.log('✅ Data refreshed');
+                console.log('✅ Data refreshed successfully');
             } catch (err) {
                 console.error('❌ Refresh failed:', err.message);
             }
         }, REFRESH_MS);
 
     } catch (err) {
-        console.error('❌ Fatal error:', err);
+        console.error('❌ Fatal startup error:', err);
         process.exit(1);
     }
 }
