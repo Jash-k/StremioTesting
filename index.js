@@ -67,7 +67,6 @@ let catalogData = {
 let itemById = new Map();
 let streamsByKey = new Map();
 
-// Track background processing state
 let backgroundState = {
     isRunning: false,
     progress: {
@@ -80,7 +79,7 @@ let backgroundState = {
 };
 
 // ═══════════════════════════════════════════════════════
-// M3U PROCESSING
+// M3U PROCESSING HELPERS
 // ═══════════════════════════════════════════════════════
 
 function groupEntries(entries) {
@@ -115,7 +114,7 @@ function groupEntries(entries) {
 }
 
 /**
- * Process a single movie group entry and register it
+ * Process a single movie group — TMDB lookup + register
  */
 async function processMovieGroup(key, group, catalogName) {
     const tmdbResult = await tmdb.searchMovie(group.cleanTitle, group.year);
@@ -129,11 +128,11 @@ async function processMovieGroup(key, group, catalogName) {
             id: stremioId,
             type: 'movie',
             name: tmdbResult.title,
-            poster: tmdbResult.poster || group.logo,
-            background: tmdbResult.background,
-            description: tmdbResult.description,
+            poster: tmdbResult.poster || group.logo || null,
+            background: tmdbResult.background || null,
+            description: tmdbResult.description || null,
             year: tmdbResult.year,
-            imdbRating: tmdbResult.rating ? tmdbResult.rating.toFixed(1) : undefined,
+            imdbRating: tmdbResult.rating ? String(tmdbResult.rating.toFixed(1)) : undefined,
             tmdbId: tmdbResult.tmdbId
         };
     } else if (tmdbResult) {
@@ -142,11 +141,11 @@ async function processMovieGroup(key, group, catalogName) {
             id: stremioId,
             type: 'movie',
             name: tmdbResult.title,
-            poster: tmdbResult.poster || group.logo,
-            background: tmdbResult.background,
-            description: tmdbResult.description,
+            poster: tmdbResult.poster || group.logo || null,
+            background: tmdbResult.background || null,
+            description: tmdbResult.description || null,
             year: tmdbResult.year,
-            imdbRating: tmdbResult.rating ? tmdbResult.rating.toFixed(1) : undefined,
+            imdbRating: tmdbResult.rating ? String(tmdbResult.rating.toFixed(1)) : undefined,
             tmdbId: tmdbResult.tmdbId
         };
     } else {
@@ -156,23 +155,21 @@ async function processMovieGroup(key, group, catalogName) {
             id: stremioId,
             type: 'movie',
             name: group.cleanTitle,
-            poster: group.logo,
+            poster: group.logo || null,
             year: group.year
         };
     }
 
-    // Register item if not already present
-    if (!itemById.has(stremioId)) {
+    const isNew = !itemById.has(stremioId);
+    if (isNew) {
         itemById.set(stremioId, item);
-        // Return item so caller can push to catalog array
-        return { stremioId, item, isNew: true };
     }
 
-    return { stremioId, item: itemById.get(stremioId), isNew: false };
+    return { stremioId, item: isNew ? item : itemById.get(stremioId), isNew };
 }
 
 /**
- * Register streams for a movie stremioId
+ * Register streams for a movie item
  */
 function registerMovieStreams(stremioId, group, catalogName) {
     const labelPrefix = catalogName === 'dubbed' ? '🎙️ Dubbed' : '🎬 M3U';
@@ -190,94 +187,7 @@ function registerMovieStreams(stremioId, group, catalogName) {
 }
 
 /**
- * Process movies — first N immediately, rest in background
- * @param {Array} entries
- * @param {string} catalogName
- * @param {number} immediateCount - how many to process before returning
- * @param {Function} onBackgroundItem - called for each background-processed item
- */
-async function processMovies(entries, catalogName, immediateCount = 30, onBackgroundItem = null) {
-    const groups = groupEntries(entries);
-    const items = [];
-    const processed = new Set();
-
-    console.log(`   Processing ${groups.size} unique titles (${immediateCount} immediate + ${Math.max(0, groups.size - immediateCount)} background)...`);
-
-    const groupEntryArray = Array.from(groups.entries());
-    const immediateGroups = groupEntryArray.slice(0, immediateCount);
-    const backgroundGroups = groupEntryArray.slice(immediateCount);
-
-    // ── Phase 1: Immediate (blocking) ──
-    for (const [key, group] of immediateGroups) {
-        const titleKey = `${group.cleanTitle}:${group.year}`;
-        if (processed.has(titleKey)) continue;
-        processed.add(titleKey);
-
-        const { stremioId, item, isNew } = await processMovieGroup(key, group, catalogName);
-
-        if (isNew) items.push(item);
-        registerMovieStreams(stremioId, group, catalogName);
-    }
-
-    console.log(`   ✅ ${items.length} titles ready immediately`);
-
-    // ── Phase 2: Background (non-blocking) ──
-    if (backgroundGroups.length > 0) {
-        // Don't await — runs in background
-        (async () => {
-            let bgCount = 0;
-            for (const [key, group] of backgroundGroups) {
-                const titleKey = `${group.cleanTitle}:${group.year}`;
-                if (processed.has(titleKey)) {
-                    bgCount++;
-                    continue;
-                }
-                processed.add(titleKey);
-
-                try {
-                    const { stremioId, item, isNew } = await processMovieGroup(key, group, catalogName);
-
-                    if (isNew) {
-                        // Push directly into the live catalog array
-                        if (catalogName === 'movies') {
-                            catalogData.movies.push(item);
-                        } else if (catalogName === 'series') {
-                            catalogData.series.push(item);
-                        } else if (catalogName === 'dubbed') {
-                            catalogData.dubbed.push(item);
-                        }
-
-                        if (onBackgroundItem) onBackgroundItem(item);
-                    }
-
-                    registerMovieStreams(stremioId, group, catalogName);
-                } catch (err) {
-                    console.error(`   BG error for "${group.cleanTitle}": ${err.message}`);
-                }
-
-                bgCount++;
-
-                // Update progress
-                backgroundState.progress[catalogName === 'movies' ? 'movies'
-                    : catalogName === 'series' ? 'series' : 'dubbed'].done =
-                    immediateCount + bgCount;
-
-                // Log every 50 items
-                if (bgCount % 50 === 0) {
-                    console.log(`   🔄 BG ${catalogName}: ${bgCount}/${backgroundGroups.length} | ` +
-                        `Total in catalog: ${catalogData[catalogName === 'movies' ? 'movies'
-                            : catalogName === 'series' ? 'series' : 'dubbed'].length}`);
-                }
-            }
-            console.log(`   ✅ BG ${catalogName} complete: ${bgCount} additional titles processed`);
-        })().catch(err => console.error(`Background processing error (${catalogName}):`, err));
-    }
-
-    return items;
-}
-
-/**
- * Process a single series group and register it
+ * Process a single series entry — register item + episode streams
  */
 async function processSeriesEntry(seriesKey, seriesData, catalogName) {
     const { tmdbResult, cleanTitle, year, logo, episodes } = seriesData;
@@ -291,11 +201,11 @@ async function processSeriesEntry(seriesKey, seriesData, catalogName) {
             id: stremioId,
             type: 'series',
             name: tmdbResult.title,
-            poster: tmdbResult.poster || logo,
-            background: tmdbResult.background,
-            description: tmdbResult.description,
+            poster: tmdbResult.poster || logo || null,
+            background: tmdbResult.background || null,
+            description: tmdbResult.description || null,
             year: tmdbResult.year,
-            imdbRating: tmdbResult.rating ? tmdbResult.rating.toFixed(1) : undefined,
+            imdbRating: tmdbResult.rating ? String(tmdbResult.rating.toFixed(1)) : undefined,
             tmdbId: tmdbResult.tmdbId
         };
     } else if (tmdbResult) {
@@ -304,9 +214,9 @@ async function processSeriesEntry(seriesKey, seriesData, catalogName) {
             id: stremioId,
             type: 'series',
             name: tmdbResult.title,
-            poster: tmdbResult.poster || logo,
-            background: tmdbResult.background,
-            description: tmdbResult.description,
+            poster: tmdbResult.poster || logo || null,
+            background: tmdbResult.background || null,
+            description: tmdbResult.description || null,
             year: tmdbResult.year,
             tmdbId: tmdbResult.tmdbId
         };
@@ -317,7 +227,7 @@ async function processSeriesEntry(seriesKey, seriesData, catalogName) {
             id: stremioId,
             type: 'series',
             name: cleanTitle,
-            poster: logo,
+            poster: logo || null,
             year
         };
     }
@@ -336,8 +246,12 @@ async function processSeriesEntry(seriesKey, seriesData, catalogName) {
             ? `${stremioId}:${ep.season}:${ep.episode}`
             : stremioId;
 
-        const seasonLabel = ep.season !== null ? ` S${String(ep.season).padStart(2, '0')}` : '';
-        const episodeLabel = ep.episode !== null ? `E${String(ep.episode).padStart(2, '0')}` : '';
+        const seasonLabel = ep.season !== null
+            ? ` S${String(ep.season).padStart(2, '0')}`
+            : '';
+        const episodeLabel = ep.episode !== null
+            ? `E${String(ep.episode).padStart(2, '0')}`
+            : '';
 
         const streams = ep.streams.map(s => ({
             title: `${labelPrefix}${seasonLabel}${episodeLabel} • ${s.quality}`,
@@ -352,55 +266,120 @@ async function processSeriesEntry(seriesKey, seriesData, catalogName) {
         streamsByKey.set(streamKey, [...existing, ...streams]);
     }
 
-    return { stremioId, item, isNew };
+    return { stremioId, item: isNew ? item : itemById.get(stremioId), isNew };
 }
 
-/**
- * Build seriesMap from groups (TMDB lookups)
- * Returns Map of seriesKey -> seriesData
- */
-async function buildSeriesMap(groupEntryArray, catalogName) {
-    const seriesMap = new Map();
+// ═══════════════════════════════════════════════════════
+// PROCESS MOVIES
+// First `immediateCount` blocking, rest in background
+// ═══════════════════════════════════════════════════════
 
-    for (const [, group] of groupEntryArray) {
-        const seriesKey = `${group.cleanTitle}:${group.year || ''}`.toLowerCase();
+async function processMovies(entries, catalogName, immediateCount = 30) {
+    const groups = groupEntries(entries);
+    const groupArray = Array.from(groups.entries());
+    const items = [];
+    const processed = new Set();
 
-        if (!seriesMap.has(seriesKey)) {
-            const tmdbResult = await tmdb.searchSeries(group.cleanTitle, group.year);
-            seriesMap.set(seriesKey, {
-                tmdbResult,
-                cleanTitle: group.cleanTitle,
-                year: group.year,
-                logo: group.logo,
-                episodes: []
-            });
+    console.log(`   Processing ${groups.size} unique titles ` +
+        `(${Math.min(immediateCount, groups.size)} immediate + ` +
+        `${Math.max(0, groups.size - immediateCount)} background)...`);
+
+    const immediateGroups = groupArray.slice(0, immediateCount);
+    const backgroundGroups = groupArray.slice(immediateCount);
+
+    // ── Phase 1: Immediate (blocking) ──────────────────────
+    for (const [key, group] of immediateGroups) {
+        const titleKey = `${group.cleanTitle}:${group.year}`;
+        if (processed.has(titleKey)) continue;
+        processed.add(titleKey);
+
+        try {
+            const { stremioId, item, isNew } = await processMovieGroup(key, group, catalogName);
+            if (isNew) items.push(item);
+            registerMovieStreams(stremioId, group, catalogName);
+        } catch (err) {
+            console.error(`   Error processing "${group.cleanTitle}": ${err.message}`);
         }
+    }
 
-        seriesMap.get(seriesKey).episodes.push({
-            season: group.season,
-            episode: group.episode,
-            streams: group.streams
+    console.log(`   ✅ ${items.length} titles ready immediately`);
+
+    // ── Phase 2: Background (non-blocking) ─────────────────
+    if (backgroundGroups.length > 0) {
+        const catalogKey = catalogName === 'movies' ? 'movies'
+            : catalogName === 'series' ? 'series'
+            : 'dubbed';
+
+        setImmediate(async () => {
+            let bgCount = 0;
+
+            for (const [key, group] of backgroundGroups) {
+                const titleKey = `${group.cleanTitle}:${group.year}`;
+                if (processed.has(titleKey)) {
+                    bgCount++;
+                    continue;
+                }
+                processed.add(titleKey);
+
+                try {
+                    const { stremioId, item, isNew } = await processMovieGroup(key, group, catalogName);
+
+                    if (isNew) {
+                        catalogData[catalogKey].push(item);
+                    }
+
+                    registerMovieStreams(stremioId, group, catalogName);
+                } catch (err) {
+                    // Silently skip failed background items
+                }
+
+                bgCount++;
+                backgroundState.progress[catalogKey].done = immediateCount + bgCount;
+
+                if (bgCount % 100 === 0) {
+                    console.log(`   🔄 BG ${catalogName}: ${bgCount}/${backgroundGroups.length} done | ` +
+                        `Catalog size: ${catalogData[catalogKey].length}`);
+                }
+            }
+
+            console.log(`   ✅ BG ${catalogName} complete: ${bgCount} additional titles added`);
+
+            // Check if all backgrounds done
+            const allDone = ['movies', 'series', 'dubbed'].every(k => {
+                const p = backgroundState.progress[k];
+                return p.total === 0 || p.done >= p.total;
+            });
+
+            if (allDone) {
+                backgroundState.isRunning = false;
+                backgroundState.completedAt = Date.now();
+                console.log('\n✅ All background processing complete!');
+                tmdb.printKeyStats();
+            }
         });
     }
 
-    return seriesMap;
+    return items;
 }
 
-/**
- * Process series — first N series immediately, rest in background
- */
-async function processSeries(entries, catalogName, immediateCount = 30, onBackgroundItem = null) {
+// ═══════════════════════════════════════════════════════
+// PROCESS SERIES
+// First `immediateCount` series blocking, rest in background
+// ═══════════════════════════════════════════════════════
+
+async function processSeries(entries, catalogName, immediateCount = 30) {
     const groups = groupEntries(entries);
+    const items = [];
+    const processed = new Set();
 
-    console.log(`   Processing ${groups.size} series entries...`);
+    console.log(`   Processing ${groups.size} episode entries...`);
 
-    // Group entries by series first (need all groups to build seriesMap correctly)
-    // But we only TMDB-lookup the first N series immediately
+    // Step 1: Bucket all episodes by series (no TMDB yet)
+    const seriesBuckets = new Map();
 
-    // Step 1: Collect all groups into per-series buckets (no TMDB yet)
-    const seriesBuckets = new Map(); // seriesKey -> { cleanTitle, year, logo, groups: [] }
-    for (const [key, group] of groups) {
+    for (const [, group] of groups) {
         const seriesKey = `${group.cleanTitle}:${group.year || ''}`.toLowerCase();
+
         if (!seriesBuckets.has(seriesKey)) {
             seriesBuckets.set(seriesKey, {
                 cleanTitle: group.cleanTitle,
@@ -409,6 +388,7 @@ async function processSeries(entries, catalogName, immediateCount = 30, onBackgr
                 episodes: []
             });
         }
+
         seriesBuckets.get(seriesKey).episodes.push({
             season: group.season,
             episode: group.episode,
@@ -420,27 +400,34 @@ async function processSeries(entries, catalogName, immediateCount = 30, onBackgr
     const immediateBuckets = bucketArray.slice(0, immediateCount);
     const backgroundBuckets = bucketArray.slice(immediateCount);
 
-    const items = [];
-    const processed = new Set();
+    console.log(`   Found ${seriesBuckets.size} unique series ` +
+        `(${Math.min(immediateCount, seriesBuckets.size)} immediate + ` +
+        `${Math.max(0, seriesBuckets.size - immediateCount)} background)...`);
 
-    // ── Phase 1: Immediate ──
+    // ── Phase 1: Immediate (blocking) ──────────────────────
     for (const [seriesKey, bucketData] of immediateBuckets) {
         if (processed.has(seriesKey)) continue;
         processed.add(seriesKey);
 
-        const tmdbResult = await tmdb.searchSeries(bucketData.cleanTitle, bucketData.year);
-        const seriesData = { ...bucketData, tmdbResult };
-
-        const { item, isNew } = await processSeriesEntry(seriesKey, seriesData, catalogName);
-        if (isNew) items.push(item);
+        try {
+            const tmdbResult = await tmdb.searchSeries(bucketData.cleanTitle, bucketData.year);
+            const seriesData = { ...bucketData, tmdbResult };
+            const { item, isNew } = await processSeriesEntry(seriesKey, seriesData, catalogName);
+            if (isNew) items.push(item);
+        } catch (err) {
+            console.error(`   Error processing series "${bucketData.cleanTitle}": ${err.message}`);
+        }
     }
 
     console.log(`   ✅ ${items.length} series ready immediately`);
 
-    // ── Phase 2: Background ──
+    // ── Phase 2: Background (non-blocking) ─────────────────
     if (backgroundBuckets.length > 0) {
-        (async () => {
+        const catalogKey = catalogName === 'series' ? 'series' : 'dubbed';
+
+        setImmediate(async () => {
             let bgCount = 0;
+
             for (const [seriesKey, bucketData] of backgroundBuckets) {
                 if (processed.has(seriesKey)) {
                     bgCount++;
@@ -451,27 +438,39 @@ async function processSeries(entries, catalogName, immediateCount = 30, onBackgr
                 try {
                     const tmdbResult = await tmdb.searchSeries(bucketData.cleanTitle, bucketData.year);
                     const seriesData = { ...bucketData, tmdbResult };
-
                     const { item, isNew } = await processSeriesEntry(seriesKey, seriesData, catalogName);
 
                     if (isNew) {
-                        catalogData.series.push(item);
-                        if (onBackgroundItem) onBackgroundItem(item);
+                        catalogData[catalogKey].push(item);
                     }
                 } catch (err) {
-                    console.error(`   BG series error for "${bucketData.cleanTitle}": ${err.message}`);
+                    // Silently skip
                 }
 
                 bgCount++;
-                backgroundState.progress.series.done = immediateCount + bgCount;
+                backgroundState.progress[catalogKey].done = immediateCount + bgCount;
 
                 if (bgCount % 50 === 0) {
-                    console.log(`   🔄 BG series: ${bgCount}/${backgroundBuckets.length} | ` +
-                        `Total in catalog: ${catalogData.series.length}`);
+                    console.log(`   🔄 BG series ${catalogName}: ${bgCount}/${backgroundBuckets.length} done | ` +
+                        `Catalog size: ${catalogData[catalogKey].length}`);
                 }
             }
-            console.log(`   ✅ BG series complete: ${bgCount} additional series processed`);
-        })().catch(err => console.error('Background series processing error:', err));
+
+            console.log(`   ✅ BG series ${catalogName} complete: ${bgCount} additional series added`);
+
+            // Check if all backgrounds done
+            const allDone = ['movies', 'series', 'dubbed'].every(k => {
+                const p = backgroundState.progress[k];
+                return p.total === 0 || p.done >= p.total;
+            });
+
+            if (allDone) {
+                backgroundState.isRunning = false;
+                backgroundState.completedAt = Date.now();
+                console.log('\n✅ All background processing complete!');
+                tmdb.printKeyStats();
+            }
+        });
     }
 
     return items;
@@ -490,6 +489,7 @@ async function initializeData() {
     console.log('║   Initializing M3U Addon Data...          ║');
     console.log('╚═══════════════════════════════════════════╝\n');
 
+    // Reset all state
     catalogData = { movies: [], series: [], dubbed: [] };
     itemById = new Map();
     streamsByKey = new Map();
@@ -504,12 +504,20 @@ async function initializeData() {
         completedAt: null
     };
 
-    // Test TMDB connectivity first
-    const tmdbReachable = await tmdb.testConnectivity();
-    if (!tmdbReachable) {
-        console.warn('⚠️  TMDB metadata disabled — content will load without posters/descriptions\n');
+    // Test TMDB connectivity
+    let tmdbReachable = false;
+    try {
+        tmdbReachable = await tmdb.testConnectivity();
+    } catch (err) {
+        console.error(`⚠️  Connectivity test error: ${err.message}`);
+        tmdbReachable = false;
     }
 
+    if (!tmdbReachable) {
+        console.warn('⚠️  TMDB metadata disabled — content loads without posters/descriptions\n');
+    }
+
+    // Fetch all M3U sources
     const sources = await fetchAllSources();
 
     if (!sources) {
@@ -518,9 +526,9 @@ async function initializeData() {
         return;
     }
 
-    const IMMEDIATE = 15; // Items to process before server starts
+    const IMMEDIATE = 30;
 
-    // ── Movies ──
+    // ── Movies ─────────────────────────────────────────────
     if (sources.movies && sources.movies.length > 0) {
         console.log(`\n📽️  Movies catalog: ${sources.movies.length} raw entries`);
         backgroundState.progress.movies.total = sources.movies.length;
@@ -530,9 +538,12 @@ async function initializeData() {
         backgroundState.progress.movies.done = immediateItems.length;
 
         console.log(`   ✅ ${catalogData.movies.length} movies ready for serving`);
+    } else {
+        backgroundState.progress.movies.total = 0;
+        backgroundState.progress.movies.done = 0;
     }
 
-    // ── Series ──
+    // ── Series ─────────────────────────────────────────────
     if (sources.series && sources.series.length > 0) {
         console.log(`\n📺 Series catalog: ${sources.series.length} raw entries`);
         backgroundState.progress.series.total = sources.series.length;
@@ -543,13 +554,17 @@ async function initializeData() {
         } else {
             immediateItems = await processMovies(sources.series, 'series', IMMEDIATE);
         }
+
         catalogData.series = immediateItems;
         backgroundState.progress.series.done = immediateItems.length;
 
         console.log(`   ✅ ${catalogData.series.length} series ready for serving`);
+    } else {
+        backgroundState.progress.series.total = 0;
+        backgroundState.progress.series.done = 0;
     }
 
-    // ── Dubbed ──
+    // ── Dubbed ─────────────────────────────────────────────
     if (sources.dubbed && sources.dubbed.length > 0) {
         console.log(`\n🎙️  Dubbed catalog: ${sources.dubbed.length} raw entries`);
         backgroundState.progress.dubbed.total = sources.dubbed.length;
@@ -560,7 +575,6 @@ async function initializeData() {
         if (dubbedHasSeries) {
             const movieEntries = sources.dubbed.filter(e => e.season === null && e.episode === null);
             const seriesEntries = sources.dubbed.filter(e => e.season !== null || e.episode !== null);
-
             const half = Math.floor(IMMEDIATE / 2);
 
             if (movieEntries.length > 0) {
@@ -579,10 +593,16 @@ async function initializeData() {
         backgroundState.progress.dubbed.done = immediateItems.length;
 
         console.log(`   ✅ ${catalogData.dubbed.length} dubbed titles ready for serving`);
+    } else {
+        backgroundState.progress.dubbed.total = 0;
+        backgroundState.progress.dubbed.done = 0;
     }
 
-    // Print summary
-    const totalImmediate = catalogData.movies.length + catalogData.series.length + catalogData.dubbed.length;
+    // ── Summary ────────────────────────────────────────────
+    const totalImmediate = catalogData.movies.length +
+        catalogData.series.length +
+        catalogData.dubbed.length;
+
     const totalPending =
         (backgroundState.progress.movies.total - backgroundState.progress.movies.done) +
         (backgroundState.progress.series.total - backgroundState.progress.series.done) +
@@ -591,7 +611,7 @@ async function initializeData() {
     const keyStats = tmdb.getKeyStats();
 
     console.log('\n╔═══════════════════════════════════════════╗');
-    console.log(`║  🚀 READY — serving ${String(totalImmediate).padEnd(21)}║`);
+    console.log(`║  🚀 READY — ${String(totalImmediate + ' items serving').padEnd(29)}║`);
     console.log(`║  🔄 Background: ${String(totalPending + ' items pending').padEnd(24)}║`);
     console.log('╠═══════════════════════════════════════════╣');
     console.log(`║  🎬 Movies:           ${String(catalogData.movies.length).padEnd(19)}║`);
@@ -600,13 +620,17 @@ async function initializeData() {
     console.log(`║  🔗 Stream keys:      ${String(streamsByKey.size).padEnd(19)}║`);
     console.log('╠═══════════════════════════════════════════╣');
     console.log(`║  🔑 TMDB Keys:        ${String(keyStats.totalKeys).padEnd(19)}║`);
-    console.log(`║  ✅ Active keys:      ${String(keyStats.activeKeys).padEnd(19)}║`);
-    console.log(`║  📡 Total requests:   ${String(keyStats.totalRequests).padEnd(19)}║`);
+    console.log(`║  ✅ Active:           ${String(keyStats.activeKeys).padEnd(19)}║`);
+    console.log(`║  📡 Requests:         ${String(keyStats.totalRequests).padEnd(19)}║`);
+    console.log(`║  🔌 Connection:       ${String(
+        keyStats.connectionOk === true ? 'OK ✅' :
+        keyStats.connectionOk === false ? 'BLOCKED ❌' : 'unknown'
+    ).padEnd(19)}║`);
     console.log('╚═══════════════════════════════════════════╝\n');
 }
 
 // ═══════════════════════════════════════════════════════
-// BUILD DYNAMIC CATALOGS
+// BUILD MANIFEST
 // ═══════════════════════════════════════════════════════
 
 function buildCatalogs() {
@@ -646,15 +670,6 @@ function buildCatalogs() {
                 { name: 'skip', isRequired: false }
             ]
         });
-        catalogs.push({
-            type: 'series',
-            id: 'm3u-dubbed-series',
-            name: '🎙️ M3U Dubbed Series',
-            extra: [
-                { name: 'search', isRequired: false },
-                { name: 'skip', isRequired: false }
-            ]
-        });
     }
 
     return catalogs;
@@ -663,7 +678,7 @@ function buildCatalogs() {
 function getTypes() {
     const types = new Set();
     if (configuredSources.movies || configuredSources.dubbed) types.add('movie');
-    if (configuredSources.series || configuredSources.dubbed) types.add('series');
+    if (configuredSources.series) types.add('series');
     return Array.from(types);
 }
 
@@ -695,7 +710,8 @@ const builder = new addonBuilder(manifest);
 
 builder.defineCatalogHandler(async ({ type, id, extra }) => {
     const bgStatus = backgroundState.isRunning ? ' 🔄' : '';
-    console.log(`📋 Catalog: type=${type} id=${id} search="${extra.search || ''}" skip=${extra.skip || 0}${bgStatus}`);
+    console.log(`📋 Catalog: type=${type} id=${id} ` +
+        `search="${extra.search || ''}" skip=${extra.skip || 0}${bgStatus}`);
 
     let items = [];
     const skip = parseInt(extra.skip) || 0;
@@ -709,10 +725,8 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
             items = catalogData.series.filter(i => i.type === 'series');
             break;
         case 'm3u-dubbed':
-            items = catalogData.dubbed.filter(i => i.type === type);
-            break;
-        case 'm3u-dubbed-series':
-            items = catalogData.dubbed.filter(i => i.type === 'series');
+            // All dubbed content (both movies and series) in one catalog
+            items = catalogData.dubbed;
             break;
         default:
             return { metas: [] };
@@ -720,7 +734,9 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
 
     if (extra.search) {
         const q = extra.search.toLowerCase();
-        items = items.filter(item => item.name && item.name.toLowerCase().includes(q));
+        items = items.filter(item =>
+            item.name && item.name.toLowerCase().includes(q)
+        );
     }
 
     const page = items.slice(skip, skip + limit);
@@ -765,18 +781,22 @@ builder.defineMetaHandler(async ({ type, id }) => {
         const seen = new Set();
 
         for (const [key] of streamsByKey) {
+            // Match keys belonging to this series
             if (key !== item.id && !key.startsWith(item.id + ':')) continue;
 
             const parts = key.split(':');
             let season, episode;
 
             if (item.id.startsWith('tt')) {
+                // tt1234567:1:2
                 season = parseInt(parts[1]);
                 episode = parseInt(parts[2]);
             } else if (item.id.startsWith('tmdb:')) {
+                // tmdb:12345:1:2
                 season = parseInt(parts[2]);
                 episode = parseInt(parts[3]);
             } else if (item.id.startsWith('m3u:')) {
+                // m3u:catalog:base64key:1:2 — last two segments
                 season = parseInt(parts[parts.length - 2]);
                 episode = parseInt(parts[parts.length - 1]);
             } else {
@@ -799,6 +819,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
             }
         }
 
+        // Fallback: no episode keys but base ID has streams
         if (videos.length === 0 && streamsByKey.has(item.id)) {
             const fallbackKey = `${item.id}:1:1`;
             videos.push({
@@ -814,6 +835,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
         videos.sort((a, b) =>
             a.season !== b.season ? a.season - b.season : a.episode - b.episode
         );
+
         meta.videos = videos;
     }
 
@@ -829,19 +851,23 @@ builder.defineStreamHandler(async ({ type, id }) => {
 
     let streams = [];
 
+    // Direct key lookup
     if (streamsByKey.has(id)) {
         streams = streamsByKey.get(id);
     }
 
+    // Movie fallback: strip any suffix
     if (streams.length === 0 && type === 'movie') {
-        let baseId = id.startsWith('tmdb:')
-            ? id.split(':').slice(0, 2).join(':')
-            : id;
+        let baseId = id;
+        if (id.startsWith('tmdb:')) {
+            baseId = id.split(':').slice(0, 2).join(':');
+        }
         if (baseId !== id && streamsByKey.has(baseId)) {
             streams = streamsByKey.get(baseId);
         }
     }
 
+    // Series fallback: collect all episode streams
     if (streams.length === 0 && type === 'series') {
         for (const [key, val] of streamsByKey) {
             if (key === id || key.startsWith(id + ':')) {
@@ -862,19 +888,15 @@ builder.defineStreamHandler(async ({ type, id }) => {
 });
 
 // ═══════════════════════════════════════════════════════
-// STATUS ENDPOINT (optional — useful for monitoring)
-// ═══════════════════════════════════════════════════════
-
-// ═══════════════════════════════════════════════════════
 // START SERVER
 // ═══════════════════════════════════════════════════════
 
 async function startServer() {
     try {
-        // Start data loading (first 30 per catalog are blocking)
+        // Process first 30 items per catalog (blocking)
+        // then start server — background continues after
         await initializeData();
 
-        // Server starts HERE — after first 30 items are ready
         const addonInterface = builder.getInterface();
         serveHTTP(addonInterface, { port: PORT });
 
@@ -886,13 +908,13 @@ async function startServer() {
         // Auto-refresh
         const REFRESH_HOURS = parseInt(process.env.REFRESH_INTERVAL_HOURS || '6');
         const REFRESH_MS = REFRESH_HOURS * 60 * 60 * 1000;
-        console.log(`   ⏱️  Auto-refresh: every ${REFRESH_HOURS} hours\n`);
+        console.log(`   ⏱️  Auto-refresh every ${REFRESH_HOURS} hours\n`);
 
         setInterval(async () => {
             console.log('\n🔄 Auto-refreshing M3U data...');
             try {
                 await initializeData();
-                console.log('✅ Data refreshed');
+                console.log('✅ Data refreshed successfully');
             } catch (err) {
                 console.error('❌ Refresh failed:', err.message);
             }
