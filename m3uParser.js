@@ -21,11 +21,6 @@ function getM3USources() {
 
 /**
  * Parse a single EXTINF line and its URL
- *
- * Handles multiple episode formats:
- *   S01E01 / S1 E1 / S1E1         → season + episode
- *   EP 01 / 06  or  EP01          → episode only (season from group/title)
- *   Season 1 (2026) - EP 01 / 06  → season from "Season N", episode from "EP NN"
  */
 function parseEntry(extinfLine, urlLine) {
     const entry = {
@@ -67,7 +62,6 @@ function parseEntry(extinfLine, urlLine) {
     if (qualityMatch) entry.quality = qualityMatch[1];
 
     // ── Year ───────────────────────────────────────────────
-    // Match year in parentheses e.g. (2026)
     const yearMatch = name.match(/\((\d{4})\)/);
     if (yearMatch) entry.year = parseInt(yearMatch[1]);
 
@@ -81,7 +75,6 @@ function parseEntry(extinfLine, urlLine) {
     }
 
     // 2) "Season N" with "EP NN" pattern
-    //    e.g. "Mammattiyaan Stars Season 1 (2026) - EP 01 / 06"
     if (entry.season === null) {
         const seasonWord = name.match(/\bSeason\s+(\d{1,3})\b/i);
         const epWord = name.match(/\bEP\s*(\d{1,3})\b/i);
@@ -90,14 +83,13 @@ function parseEntry(extinfLine, urlLine) {
             entry.season = parseInt(seasonWord[1]);
             entry.episode = parseInt(epWord[1]);
         } else if (epWord) {
-            // Episode only — try to get season from group title
             const groupSeasonMatch = entry.groupTitle.match(/\bSeason\s+(\d{1,3})\b/i);
             entry.season = groupSeasonMatch ? parseInt(groupSeasonMatch[1]) : 1;
             entry.episode = parseInt(epWord[1]);
         }
     }
 
-    // 3) tvg-id contains s1e2 pattern  e.g. "show-name-s1e1"
+    // 3) tvg-id contains s1e2 pattern
     if (entry.season === null) {
         const idMatch = entry.tvgId.match(/s(\d{1,3})e(\d{1,3})$/i);
         if (idMatch) {
@@ -109,22 +101,15 @@ function parseEntry(extinfLine, urlLine) {
     // ── Clean title ────────────────────────────────────────
     let cleanTitle = name;
 
-    // Remove "Season N" suffix/prefix
     cleanTitle = cleanTitle.replace(/\bSeason\s+\d{1,3}\b/gi, '');
-    // Remove year in parens
     cleanTitle = cleanTitle.replace(/\(\d{4}\)/g, '');
-    // Remove quality markers
     cleanTitle = cleanTitle.replace(/\(\d{3,4}p\)/gi, '');
     cleanTitle = cleanTitle.replace(/\b\d{3,4}p\b/gi, '');
     cleanTitle = cleanTitle.replace(/\(4K\)/gi, '');
-    // Remove SxxExx
     cleanTitle = cleanTitle.replace(/\bS\d{1,3}\s*E\d{1,3}\b/gi, '');
-    // Remove "EP NN / NN" or "EP NN"
     cleanTitle = cleanTitle.replace(/\bEP\s*\d{1,3}\s*(\/\s*\d{1,3})?\b/gi, '');
-    // Remove trailing dash/separator artifacts
     cleanTitle = cleanTitle.replace(/[-–—]\s*$/, '');
     cleanTitle = cleanTitle.replace(/^\s*[-–—]/, '');
-    // Collapse whitespace
     cleanTitle = cleanTitle.replace(/\s+/g, ' ').trim();
 
     entry.cleanTitle = cleanTitle;
@@ -134,6 +119,7 @@ function parseEntry(extinfLine, urlLine) {
 
 /**
  * Parse full M3U content
+ * NOTE: No sorting here — TMDB release date sort happens in index.js
  */
 function parseM3U(content) {
     const lines = content.split('\n').map(l => l.trim()).filter(l => l.length > 0);
@@ -144,7 +130,6 @@ function parseM3U(content) {
             const extinfLine = lines[i];
             let urlLine = '';
 
-            // Find next non-comment line as URL
             for (let j = i + 1; j < lines.length; j++) {
                 if (!lines[j].startsWith('#')) {
                     urlLine = lines[j];
@@ -159,8 +144,10 @@ function parseM3U(content) {
         }
     }
 
-    return entries.reverse(); // ← ONLY CHANGE: Last entry in M3U appears first
+    // ✅ NO reverse() here — sorting is done by TMDB release date in index.js
+    return entries;
 }
+
 /**
  * Fetch and parse all M3U sources from ENV
  */
@@ -192,19 +179,17 @@ async function fetchAllSources() {
             const entries = parseM3U(content);
             result[catalog] = entries;
 
-            // Debug: show episode detection stats
             const withEpisodes = entries.filter(e => e.season !== null && e.episode !== null);
             const withoutEpisodes = entries.filter(e => e.season === null && e.episode === null);
             console.log(`✅ Parsed ${entries.length} entries from ${catalog}`);
             console.log(`   📺 With season/episode: ${withEpisodes.length}`);
             console.log(`   🎬 Without (movies):    ${withoutEpisodes.length}`);
 
-            // Show first 3 parsed entries for verification
             if (entries.length > 0) {
-                console.log(`   📋 Sample entries:`);
+                console.log(`   📋 Sample entries (first 3 from M3U):`);
                 entries.slice(0, 3).forEach(e => {
                     const ep = e.season !== null
-                        ? ` → S${String(e.season).padStart(2,'0')}E${String(e.episode).padStart(2,'0')}`
+                        ? ` → S${String(e.season).padStart(2, '0')}E${String(e.episode).padStart(2, '0')}`
                         : ' → (movie)';
                     console.log(`      "${e.cleanTitle}" [${e.year || '?'}]${ep}`);
                 });
