@@ -244,7 +244,6 @@ class TMDBMatcher {
         this.cache = new Map();
         this.maxRetries = 4;
 
-        // Single queue — serializes all requests at 300ms intervals
         this.queue = new RequestQueue({
             concurrency: 1,
             minInterval: 300
@@ -252,11 +251,11 @@ class TMDBMatcher {
 
         this._prematureCloseCount = 0;
         this._successCount = 0;
-        this._connectionOk = null; // null=untested, true=ok, false=blocked
+        this._connectionOk = null;
     }
 
     // ─────────────────────────────────────────────────────
-    // PUBLIC: Test connectivity before processing thousands
+    // PUBLIC: Test connectivity
     // ─────────────────────────────────────────────────────
     async testConnectivity() {
         console.log('🔌 Testing TMDB connectivity...');
@@ -298,7 +297,6 @@ class TMDBMatcher {
             }
 
             if (response.status === 401) {
-                // Reachable but key issue — still mark as ok
                 this._connectionOk = true;
                 console.warn(`   ⚠️ TMDB reachable but key [${keyInfo.index + 1}] rejected (401)`);
                 return true;
@@ -436,7 +434,6 @@ class TMDBMatcher {
             if (err.message && err.message.includes('Premature close')) {
                 this._prematureCloseCount++;
 
-                // After 5 premature closes with zero successes → mark blocked
                 if (this._prematureCloseCount >= 5 && this._successCount === 0) {
                     console.error('\n❌ TMDB is blocking this server (all requests rejected)');
                     console.error('   Switching to no-metadata mode\n');
@@ -444,7 +441,6 @@ class TMDBMatcher {
                     return null;
                 }
 
-                // Don't penalize key — network issue, not key issue
                 await new Promise(r => setTimeout(r, 500 * (retryCount + 1)));
                 return this._doFetch(path, retryCount + 1);
             }
@@ -488,6 +484,7 @@ class TMDBMatcher {
                     imdbId: null,
                     title: match.title,
                     year: match.release_date ? parseInt(match.release_date.split('-')[0]) : null,
+                    releaseDate: match.release_date || null,   // ← ADDED
                     poster: match.poster_path ? `${this.imageBase}/w500${match.poster_path}` : null,
                     background: match.backdrop_path ? `${this.imageBase}/w1280${match.backdrop_path}` : null,
                     description: match.overview,
@@ -537,6 +534,7 @@ class TMDBMatcher {
                     imdbId: null,
                     title: match.name,
                     year: match.first_air_date ? parseInt(match.first_air_date.split('-')[0]) : null,
+                    releaseDate: match.first_air_date || null,  // ← ADDED
                     poster: match.poster_path ? `${this.imageBase}/w500${match.poster_path}` : null,
                     background: match.backdrop_path ? `${this.imageBase}/w1280${match.backdrop_path}` : null,
                     description: match.overview,
