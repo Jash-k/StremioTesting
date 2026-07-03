@@ -288,22 +288,24 @@ async function processMovies(entries, catalogName, immediateCount = 30) {
     const backgroundGroups = groupArray.slice(immediateCount);
 
     // ── Phase 1: Immediate (blocking) ──────────────────────
-    for (const [key, group] of immediateGroups) {
-        const titleKey = `${group.cleanTitle}:${group.year}`;
-        if (processed.has(titleKey)) continue;
-        processed.add(titleKey);
+for (const [key, group] of immediateGroups) {
+    const titleKey = `${group.cleanTitle}:${group.year}`;
+    if (processed.has(titleKey)) continue;
+    processed.add(titleKey);
 
-        try {
-            const { stremioId, item, isNew } = await processMovieGroup(key, group, catalogName);
-            if (isNew) items.push(item);
-            registerMovieStreams(stremioId, group, catalogName);
-        } catch (err) {
-            console.error(`   Error processing "${group.cleanTitle}": ${err.message}`);
-        }
+    try {
+        const { stremioId, item, isNew } = await processMovieGroup(key, group, catalogName);
+        if (isNew) items.push(item);
+        registerMovieStreams(stremioId, group, catalogName);
+    } catch (err) {
+        console.error(`   Error processing "${group.cleanTitle}": ${err.message}`);
     }
+}
 
-    console.log(`   ✅ ${items.length} titles ready immediately`);
+// ✅ ADD THIS LINE — reverse so last M3U entry appears first
+items.reverse();
 
+console.log(`   ✅ ${items.length} titles ready immediately`);
     // ── Phase 2: Background (non-blocking) ─────────────────
     if (backgroundGroups.length > 0) {
         const catalogKey = catalogName === 'movies' ? 'movies'
@@ -404,22 +406,25 @@ async function processSeries(entries, catalogName, immediateCount = 30) {
         `(${Math.min(immediateCount, seriesBuckets.size)} immediate + ` +
         `${Math.max(0, seriesBuckets.size - immediateCount)} background)...`);
 
-    // ── Phase 1: Immediate (blocking) ──────────────────────
-    for (const [seriesKey, bucketData] of immediateBuckets) {
-        if (processed.has(seriesKey)) continue;
-        processed.add(seriesKey);
+   // ── Phase 1: Immediate (blocking) ──────────────────────
+for (const [seriesKey, bucketData] of immediateBuckets) {
+    if (processed.has(seriesKey)) continue;
+    processed.add(seriesKey);
 
-        try {
-            const tmdbResult = await tmdb.searchSeries(bucketData.cleanTitle, bucketData.year);
-            const seriesData = { ...bucketData, tmdbResult };
-            const { item, isNew } = await processSeriesEntry(seriesKey, seriesData, catalogName);
-            if (isNew) items.push(item);
-        } catch (err) {
-            console.error(`   Error processing series "${bucketData.cleanTitle}": ${err.message}`);
-        }
+    try {
+        const tmdbResult = await tmdb.searchSeries(bucketData.cleanTitle, bucketData.year);
+        const seriesData = { ...bucketData, tmdbResult };
+        const { item, isNew } = await processSeriesEntry(seriesKey, seriesData, catalogName);
+        if (isNew) items.push(item);
+    } catch (err) {
+        console.error(`   Error processing series "${bucketData.cleanTitle}": ${err.message}`);
     }
+}
 
-    console.log(`   ✅ ${items.length} series ready immediately`);
+// ✅ ADD THIS LINE — reverse so last M3U entry appears first
+items.reverse();
+
+console.log(`   ✅ ${items.length} series ready immediately`);
 
     // ── Phase 2: Background (non-blocking) ─────────────────
     if (backgroundBuckets.length > 0) {

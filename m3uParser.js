@@ -159,9 +159,8 @@ function parseM3U(content) {
         }
     }
 
-    return entries;
+    return entries.reverse(); // ← ONLY CHANGE: Last entry in M3U appears first
 }
-
 /**
  * Fetch and parse all M3U sources from ENV
  */
